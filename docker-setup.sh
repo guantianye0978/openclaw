@@ -386,12 +386,30 @@ upsert_env "$ENV_FILE" \
 
 if [[ "$IMAGE_NAME" == "openclaw:local" ]]; then
   echo "==> Building Docker image: $IMAGE_NAME"
-  docker build \
-    --build-arg "OPENCLAW_DOCKER_APT_PACKAGES=${OPENCLAW_DOCKER_APT_PACKAGES}" \
-    --build-arg "OPENCLAW_INSTALL_DOCKER_CLI=${OPENCLAW_INSTALL_DOCKER_CLI:-}" \
-    -t "$IMAGE_NAME" \
-    -f "$ROOT_DIR/Dockerfile" \
-    "$ROOT_DIR"
+  
+  # Check if image already exists
+  BUILD_IMAGE=true
+  if docker images --format "{{.Repository}}:{{.Tag}}" | grep -q "^${IMAGE_NAME}$"; then
+    echo "Local image '$IMAGE_NAME' already exists."
+    read -rp "Skip build and use existing image? [y/N]: " skip_build
+    if [[ ! "$skip_build" =~ ^[Yy]$ ]]; then
+      echo "Rebuilding image..."
+    else
+      echo "Using existing image."
+      BUILD_IMAGE=false
+    fi
+  else
+    echo "Building new image: $IMAGE_NAME"
+  fi
+  
+  if [[ "$BUILD_IMAGE" == "true" ]]; then
+    docker build \
+      --build-arg "OPENCLAW_DOCKER_APT_PACKAGES=${OPENCLAW_DOCKER_APT_PACKAGES}" \
+      --build-arg "OPENCLAW_INSTALL_DOCKER_CLI=${OPENCLAW_INSTALL_DOCKER_CLI:-}" \
+      -t "$IMAGE_NAME" \
+      -f "$ROOT_DIR/Dockerfile" \
+      "$ROOT_DIR"
+  fi
 else
   echo "==> Pulling Docker image: $IMAGE_NAME"
   if ! docker pull "$IMAGE_NAME"; then
@@ -447,6 +465,21 @@ echo "Docs: https://docs.openclaw.ai/channels"
 
 echo ""
 echo "==> Starting gateway"
+
+# Stop and remove existing containers (including restarting ones)
+echo "[INFO] Checking for existing containers..."
+if docker compose "${COMPOSE_ARGS[@]}" ps -a --format "{{.Name}}" 2>/dev/null | grep -q "openclaw-openclaw-gateway"; then
+  echo "[INFO] Existing openclaw-gateway container detected, stopping and removing..."
+  
+  # Force remove the container directly (handles restarting state better than stop)
+  docker compose "${COMPOSE_ARGS[@]}" down --remove-orphans 2>/dev/null || true
+  
+  # Wait a moment for the container to be fully removed
+  sleep 2
+  
+  echo "[OK] Container removed successfully."
+fi
+
 docker compose "${COMPOSE_ARGS[@]}" up -d openclaw-gateway
 
 # --- Sandbox setup (opt-in via OPENCLAW_SANDBOX=1) ---
